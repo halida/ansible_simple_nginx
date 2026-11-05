@@ -1,2 +1,12 @@
 ---
 # handlers file for halida.simple_nginx
+#
+# role 的 main.yml 里 "restart nginx" 在 apps（生成站点配置）之前执行，
+# 新站点要等下一次重启才生效。这里补一个 reload handler，由 app.yml 通知，
+# 保证 play 结束时新站点已经加载。
+- name: reload nginx
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded
+  become: true
+  listen: reload nginx

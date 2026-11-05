@@ -4,6 +4,7 @@
     src: "app.conf.j2"
     dest: "{{ nginx_sites_available }}/{{item.name}}.conf"
   become: yes
+  notify: reload nginx
 
 - name: link script
   file:
