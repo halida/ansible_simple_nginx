@@ -38,9 +38,9 @@ server {
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "no-referrer" always;
+    add_header Referrer-Policy "{{ item.referrer_policy | default('no-referrer') }}" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action {{ item.form_action | default("'self'") }}" always;
     {% endif %}
 
     {% if item.rate_limits | default(false) or item.hub_path is defined %}
@@ -63,7 +63,8 @@ server {
         client_max_body_size {{ item.client_max_body_size | default('1m') }};
         client_body_timeout 10s;
 
-        proxy_pass http://{{ item.upstream_host | default('localhost') }}:{{item.port}}/;
+        # 精确匹配 location 下 proxy_pass 不能带 URI（末尾斜杠会把 /api/v1/hub 重写为 / -> 307）。
+        proxy_pass http://{{ item.upstream_host | default('localhost') }}:{{item.port}};
 
         proxy_buffering off;
         proxy_http_version 1.1;
