@@ -39,6 +39,15 @@
     mode: '0755'
   become: yes
 
+- name: disable nginx server version token
+  lineinfile:
+    path: "{{ nginx_path }}/nginx.conf"
+    line: "    server_tokens off;"
+    insertafter: '^(\s*)http\s*\{'
+    regexp: '^\s*server_tokens\s'
+    state: present
+  become: yes
+
 - name: ensure nginx.conf includes sites-enabled
   lineinfile:
     path: "{{ nginx_path }}/nginx.conf"

@@ -1,3 +1,10 @@
+{% set zone_suffix = item.name | replace('-', '_') %}
+{% if item.rate_limits | default(false) %}
+# Per-site rate/connection limit zones (valid at http context where sites-enabled is included).
+limit_req_zone $binary_remote_addr zone=ait_auth_{{ zone_suffix }}:10m rate={{ item.auth_rate | default('10r/m') }};
+limit_req_zone $binary_remote_addr zone=ait_api_{{ zone_suffix }}:10m rate={{ item.api_rate | default('120r/m') }};
+limit_conn_zone $binary_remote_addr zone=ait_conn_{{ zone_suffix }}:10m;
+{% endif %}
 server {
     listen 80;
     server_name {{item.host}};
@@ -12,6 +19,127 @@ server {
 
     include {{nginx_path}}/helpers/maintenance.conf;
 
+    {% if item.rate_limits | default(false) %}
+    limit_req_status 429;
+    limit_conn_status 429;
+    limit_conn ait_conn_{{ zone_suffix }} {{ item.max_conn_per_ip | default(20) }};
+    client_header_timeout 10s;
+    {% endif %}
+
+    {% if item.security_headers | default(false) %}
+    # 安全响应头（自管敏感站点启用；CSP 允许页面内联样式/脚本）
+    # 应用侧也会输出同名头，这里隐藏上游副本后由 TLS 边缘统一添加，避免重复。
+    proxy_hide_header Strict-Transport-Security;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
+    proxy_hide_header Referrer-Policy;
+    proxy_hide_header Permissions-Policy;
+    proxy_hide_header Content-Security-Policy;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
+    {% endif %}
+
+    {% if item.rate_limits | default(false) or item.hub_path is defined %}
+    {% if item.hub_path is defined %}
+    # WebSocket hub: long idle timeout only for this endpoint; no request body.
+    location = {{ item.hub_path }} {
+        {% if item.rate_limits | default(false) %}
+        limit_conn ait_conn_{{ zone_suffix }} {{ item.hub_max_conn_per_ip | default(16) }};
+        {% endif %}
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-NginX-Proxy true;
+
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Ssl on;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_set_header X-Forwarded-Host $host;
+
+        client_max_body_size {{ item.client_max_body_size | default('1m') }};
+        client_body_timeout 10s;
+
+        proxy_pass http://{{ item.upstream_host | default('localhost') }}:{{item.port}}/;
+
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout {{ item.hub_read_timeout | default('3600s') }};
+        proxy_send_timeout {{ item.hub_send_timeout | default('3600s') }};
+    }
+    {% endif %}
+
+    {% if item.rate_limits | default(false) %}
+    # Auth/admin endpoints: tighter request rate limit and short timeout.
+    location ~ ^{{ item.auth_path_regex | default('/api/v1/(auth|admin)/') }} {
+        limit_req zone=ait_auth_{{ zone_suffix }} burst={{ item.auth_burst | default(20) }} nodelay;
+        limit_conn ait_conn_{{ zone_suffix }} {{ item.max_conn_per_ip | default(20) }};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-NginX-Proxy true;
+
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Ssl on;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_set_header X-Forwarded-Host $host;
+
+        client_max_body_size {{ item.client_max_body_size | default('1m') }};
+        client_body_timeout 10s;
+
+        # Regex locations cannot include a URI part in proxy_pass.
+        proxy_pass http://{{ item.upstream_host | default('localhost') }}:{{item.port}};
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout {{ item.auth_proxy_read_timeout | default(item.proxy_read_timeout | default('30s')) }};
+        proxy_send_timeout {{ item.auth_proxy_send_timeout | default(item.proxy_send_timeout | default('30s')) }};
+    }
+    {% endif %}
+
+    location / {
+        {% if item.rate_limits | default(false) %}
+        limit_req zone=ait_api_{{ zone_suffix }} burst={{ item.api_burst | default(60) }} nodelay;
+        limit_conn ait_conn_{{ zone_suffix }} {{ item.max_conn_per_ip | default(20) }};
+        {% endif %}
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-NginX-Proxy true;
+
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Ssl on;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_set_header X-Forwarded-Host $host;
+
+        # 上传体积上限，默认沿用 nginx 的 1m；
+        # 媒体类应用（immich 等）在 role 的 apps 里显式给 client_max_body_size: 0
+        client_max_body_size {{ item.client_max_body_size | default('1m') }};
+        {% if item.rate_limits | default(false) %}
+        client_body_timeout 10s;
+        {% endif %}
+
+        # 大文件上传/长连接超时，默认 60s
+        proxy_read_timeout {{ item.proxy_read_timeout | default('60s') }};
+        proxy_send_timeout {{ item.proxy_send_timeout | default('60s') }};
+
+        proxy_pass http://{{ item.upstream_host | default('localhost') }}:{{item.port}}/;
+
+        # websocket
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+    {% else %}
     location / {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -31,7 +159,7 @@ server {
         proxy_read_timeout {{ item.proxy_read_timeout | default('60s') }};
         proxy_send_timeout {{ item.proxy_send_timeout | default('60s') }};
 
-        proxy_pass http://localhost:{{item.port}}/;
+        proxy_pass http://{{ item.upstream_host | default('localhost') }}:{{item.port}}/;
 
         # websocket
         proxy_buffering off;
@@ -39,4 +167,5 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
     }
+    {% endif %}
 }

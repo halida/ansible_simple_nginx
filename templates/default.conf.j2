@@ -3,14 +3,8 @@ server {
     listen 80 default_server;
     server_name "";
 
-    location = / {
-        return 200 'server ok';
-        add_header Content-Type text/plain;
-    }
-    root /var/www/html;
-    location / {
-        try_files $uri $uri/ =404;
-    }
+    # Unknown Host / bare IP must not return a friendly 200 page.
+    return 404;
 }
 
 server {
@@ -19,13 +13,6 @@ server {
 
     include {{nginx_path}}/ssl/ssl_{{ ssl_name }}.conf;
 
-    location = / {
-        return 200 'server ok';
-        add_header Content-Type text/plain;
-    }
-    root /var/www/html;
-    location / {
-        try_files $uri $uri/ =404;
-    }
+    return 404;
 }
 
